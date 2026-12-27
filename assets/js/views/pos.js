@@ -1,18 +1,46 @@
-/*  views/pos.js — the billing counter.
- *  Left: the menu as price tables (Quick Picks first — the white-box items).
- *  Right: the running order, totals and settlement.
+/*  views/pos.js — the order screen.
+ *  Left:   categories.
+ *  Centre: order type, customer, search and the touch tiles.
+ *  Right:  the running order, the selected line's editor, totals and Charge.
+ *  Bottom: order actions.
  */
 (function (App) {
   'use strict';
 
   var U = App.U, UI = App.UI, Store = App.Store;
   var DRAFT_KEY = 'lavi_pos.draft';
+  var BEST_DAYS = 30, BEST_COUNT = 24;
+
+  var ORDER_TYPES = [
+    { id: 'Dine-In',  label: 'Dine-In',   icon: 'dine' },
+    { id: 'Takeaway', label: 'Take Away', icon: 'bag' },
+    { id: 'Delivery', label: 'Delivery',  icon: 'truck' },
+    { id: 'Parcel',   label: 'Parcel',    icon: 'box' }
+  ];
+
+  var ICONS = {
+    dine:   '<path d="M4 10h16M6 10v9M18 10v9M12 10v9M8 5h8l2 5H6z"/>',
+    bag:    '<path d="M5 8h14l-1 12H6zM9 8V6a3 3 0 0 1 6 0v2"/>',
+    truck:  '<path d="M3 6h11v10H3zM14 10h4l3 3v3h-7"/><circle cx="7.5" cy="17.5" r="2"/><circle cx="17.5" cy="17.5" r="2"/>',
+    box:    '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',
+    trash:  '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10.5 11v5M13.5 11v5"/>',
+    plus:   '<path d="M12 5v14M5 12h14"/>',
+    minus:  '<path d="M5 12h14"/>'
+  };
 
   var cart = [];
   var meta = newMeta();
   var activeCat = 'quick';
   var search = '';
+  var selected = null;   // key of the order line open in the editor
+  var bestIds = [];      // item ids, best seller first
   var root = null;
+
+  function icon(name) {
+    return U.el('span', { class: 'ico', 'aria-hidden': 'true',
+      html: '<svg viewBox="0 0 24 24">' + ICONS[name] + '</svg>' });
+  }
 
   function newMeta() {
     return {
@@ -64,6 +92,7 @@
       variant: variant, price: v.price, qty: 1, note: ''
     });
 
+    selected = key;
     saveDraft();
     renderCart();
     flashLine(key);
@@ -73,8 +102,13 @@
     var i = cart.findIndex(function (l) { return l.key === key; });
     if (i < 0) return;
     qty = Math.max(0, Math.round(U.num(qty)));
-    if (qty === 0) cart.splice(i, 1);
-    else cart[i].qty = Math.min(qty, 999);
+    if (qty === 0) {
+      cart.splice(i, 1);
+      if (selected === key) selected = cart.length ? cart[Math.min(i, cart.length - 1)].key : null;
+    } else {
+      cart[i].qty = Math.min(qty, 999);
+      selected = key;
+    }
     saveDraft();
     renderCart();
   }
@@ -82,9 +116,10 @@
   function resetOrder() {
     cart = [];
     meta = newMeta();
+    selected = null;
     clearDraft();
     closeCart();
-    renderCart();
+    renderOrder();
   }
 
   function flashLine(key) {
@@ -105,119 +140,164 @@
       });
     }
     if (activeCat === 'quick') return items.filter(function (i) { return i.popular; });
+    if (activeCat === 'best') {
+      return items.filter(function (i) { return bestIds.indexOf(i.id) !== -1; })
+        .sort(function (a, b) { return bestIds.indexOf(a.id) - bestIds.indexOf(b.id); });
+    }
     if (activeCat === 'all') return items;
     return items.filter(function (i) { return i.cat === activeCat; });
   }
 
-  // Renders one category as a price table; columns come from the variant
-  // labels actually used by that category (Half/Full, Plate, Tari/Masala …).
-  function categoryTable(catId, items) {
-    var labels = [];
-    items.forEach(function (i) {
-      i.variants.forEach(function (v) {
-        if (labels.indexOf(v.label) === -1) labels.push(v.label);
-      });
-    });
+  // The menu card has no veg / non-veg field, so the dot is worked out from the
+  // category and the item's name.
+  var NON_VEG_CATS = ['nonveg', 'nvrice'];
+  var NON_VEG_WORDS = /\b(anda|egg|eggs|omelet|omelette|chicken|murg|murgh|mutton|gosht|keema|machhli|machli|fish|prawn|prawns|jhinga|non[- ]?veg)\b/i;
 
-    var cat = Store.category(catId);
-    var table = U.el('table', { class: 'menu-table' });
-    var thead = U.el('thead', {}, [
-      U.el('tr', {}, [U.el('th', { class: 'menu-table__name', text: 'Item' })].concat(
-        labels.map(function (l) { return U.el('th', { class: 'ta-center', text: l }); })
-      ))
+  function isNonVeg(item) {
+    return NON_VEG_CATS.indexOf(item.cat) !== -1 ||
+      NON_VEG_WORDS.test(item.name + ' ' + Store.category(item.cat).name);
+  }
+
+  /*  One tile per item. A single-price item is one big button; an item sold as
+   *  Half / Full (or Tari / Masala) carries one button per size, so every item
+   *  is still a single tap.
+   */
+  function tile(item) {
+    var nonVeg = isNonVeg(item);
+    var single = item.variants.length === 1;
+
+    var top = U.el('span', { class: 'tile__top' }, [
+      U.el('span', { class: 'tile__name', text: item.name }),
+      item.note ? U.el('span', { class: 'tile__note', text: item.note }) : null,
+      U.el('span', { class: 'tile__dot' + (nonVeg ? ' is-nonveg' : ''), title: nonVeg ? 'Non-veg' : 'Veg' }),
+      U.el('span', { class: 'tile__qty', hidden: true })
     ]);
-    var tbody = U.el('tbody');
 
-    items.forEach(function (item) {
-      var tr = U.el('tr');
-      tr.appendChild(U.el('td', { class: 'menu-table__name' }, [
-        U.el('span', { class: 'menu-item__name', text: item.name }),
-        item.note ? U.el('span', { class: 'menu-item__note', text: item.note }) : null,
-        item.popular ? U.el('span', { class: 'menu-item__star', text: '★', title: 'Quick pick' }) : null
-      ]));
-      labels.forEach(function (label) {
-        var v = item.variants.filter(function (x) { return x.label === label; })[0];
-        var td = U.el('td', { class: 'ta-center' });
-        if (v) {
-          td.appendChild(U.el('button', {
-            type: 'button', class: 'price-btn',
-            dataset: { item: item.id, variant: label },
-            title: 'Add ' + item.name + ' (' + label + ')'
-          }, [U.el('span', { text: '₹' + U.moneyShort(v.price) })]));
-        } else {
-          td.appendChild(U.el('span', { class: 'price-na', text: '—' }));
-        }
-        tr.appendChild(td);
-      });
-      tbody.appendChild(tr);
-    });
+    function price(v) {
+      return [
+        v.label !== 'Plate' ? U.el('span', { class: 'tile__size', text: v.label }) : null,
+        U.el('span', { class: 'tile__price', text: '₹' + U.moneyShort(v.price) })
+      ];
+    }
 
-    table.appendChild(thead);
-    table.appendChild(tbody);
+    if (single) {
+      var only = item.variants[0];
+      return U.el('button', {
+        type: 'button', class: 'tile js-add', dataset: { tile: item.id, item: item.id, variant: only.label }
+      }, [top, U.el('span', { class: 'tile__foot' }, [
+        U.el('span', { class: 'tile__add' }, price(only))
+      ])]);
+    }
 
-    return U.el('section', { class: 'menu-group' }, [
-      U.el('header', { class: 'menu-group__head' }, [
-        U.el('span', { class: 'menu-group__icon', text: cat.icon || '🍽️' }),
-        U.el('h3', { class: 'menu-group__title', text: cat.name }),
-        cat.popular ? U.el('span', { class: 'chip chip--hot', text: 'Quick pick' }) : null,
-        U.el('span', { class: 'menu-group__count', text: items.length + ' items' })
-      ]),
-      U.el('div', { class: 'menu-group__body' }, [table])
+    return U.el('div', { class: 'tile', dataset: { tile: item.id } }, [
+      top,
+      U.el('span', { class: 'tile__foot' }, item.variants.map(function (v) {
+        return U.el('button', {
+          type: 'button', class: 'tile__add js-add',
+          dataset: { item: item.id, variant: v.label },
+          'aria-label': item.name + ' ' + v.label + ' ₹' + U.moneyShort(v.price)
+        }, price(v));
+      }))
     ]);
+  }
+
+  function tileGrid(items) {
+    return U.el('div', { class: 'tiles' }, items.map(tile));
   }
 
   function renderMenu() {
     var host = root.querySelector('#menu-body');
     if (!host) return;
     host.innerHTML = '';
+    host.scrollTop = 0;
 
     var items = visibleItems();
     if (!items.length) {
-      host.appendChild(UI.empty('🔍', 'No items found',
-        search ? 'Nothing matches “' + search + '”.' : 'This category is empty.'));
+      host.appendChild(search
+        ? UI.empty('', 'No items found', 'Nothing matches “' + search + '”.')
+        : activeCat === 'best'
+          ? UI.empty('', 'No sales yet', 'Items sold in the last ' + BEST_DAYS + ' days will show here.')
+          : UI.empty('', 'No items here', 'Add items to this category on the Menu screen.'));
+      return;
+    }
+
+    if (activeCat === 'best' && !search) {
+      host.appendChild(tileGrid(items));
+      renderTileCounts();
       return;
     }
 
     var groups = U.groupBy(items, function (i) { return i.cat; });
-    Store.categories().forEach(function (cat) {
-      if (!groups[cat.id]) return;
-      host.appendChild(categoryTable(cat.id, U.sortBy(groups[cat.id], 'sort')));
-      delete groups[cat.id];
-    });
     // Any category no longer in the settings list still gets rendered.
-    Object.keys(groups).forEach(function (id) {
-      host.appendChild(categoryTable(id, groups[id]));
+    var ids = Store.categories().map(function (c) { return c.id; });
+    ids = ids.filter(function (id) { return groups[id]; })
+      .concat(Object.keys(groups).filter(function (id) { return ids.indexOf(id) === -1; }));
+
+    ids.forEach(function (id) {
+      if (ids.length > 1) {
+        host.appendChild(U.el('h2', { class: 'tiles__title', text: Store.category(id).name }));
+      }
+      host.appendChild(tileGrid(U.sortBy(groups[id], 'sort')));
     });
+    renderTileCounts();
+  }
+
+  // Shows how many of each item are already on the order.
+  function renderTileCounts() {
+    var counts = {};
+    cart.forEach(function (l) { counts[l.itemId] = (counts[l.itemId] || 0) + l.qty; });
+    U.qsa('[data-tile]', root).forEach(function (node) {
+      var badge = node.querySelector('.tile__qty');
+      var n = counts[node.dataset.tile] || 0;
+      badge.hidden = !n;
+      badge.textContent = n ? '×' + n : '';
+    });
+  }
+
+  function pickCategory(id) {
+    activeCat = id;
+    search = '';
+    var box = root.querySelector('#menu-search');
+    if (box) box.value = '';
+    renderTabs();
+    renderMenu();
   }
 
   function renderTabs() {
     var host = root.querySelector('#cat-tabs');
+    if (!host) return;
     host.innerHTML = '';
-    var tabs = [{ id: 'quick', name: 'Quick Picks', icon: '⭐' }]
+    var tabs = [{ id: 'quick', name: 'Quick Picks' }]
       .concat(Store.categories())
-      .concat([{ id: 'all', name: 'Full Menu', icon: '📋' }]);
+      .concat([{ id: 'all', name: 'Full Menu' }]);
 
     tabs.forEach(function (t) {
+      var on = activeCat === t.id && !search;
       host.appendChild(U.el('button', {
-        type: 'button',
-        class: 'tab' + (activeCat === t.id && !search ? ' is-active' : '') + (t.id === 'quick' ? ' tab--hot' : ''),
-        dataset: { cat: t.id },
-        onclick: function () {
-          activeCat = t.id;
-          search = '';
-          var box = root.querySelector('#menu-search');
-          if (box) box.value = '';
-          renderTabs();
-          renderMenu();
-        }
-      }, [
-        U.el('span', { class: 'tab__icon', text: t.icon || '🍽️' }),
-        U.el('span', { text: t.name })
-      ]));
+        type: 'button', class: 'rail__btn' + (on ? ' is-active' : ''),
+        'aria-pressed': on ? 'true' : 'false', text: t.name,
+        onclick: function () { pickCategory(t.id); }
+      }));
     });
+    var best = root.querySelector('#btn-best');
+    if (best) best.classList.toggle('is-active', activeCat === 'best' && !search);
   }
 
-  /* ------------------------------------------------------- cart panel */
+  function showBestSellers() {
+    var today = U.today();
+    Store.billsBetween(U.addDays(today, -BEST_DAYS), today).then(function (bills) {
+      var sold = {};
+      bills.forEach(function (b) {
+        if (b.status !== 'paid') return;
+        (b.items || []).forEach(function (l) { sold[l.itemId] = (sold[l.itemId] || 0) + U.num(l.qty); });
+      });
+      bestIds = Object.keys(sold)
+        .sort(function (a, b) { return sold[b] - sold[a]; }).slice(0, BEST_COUNT);
+      pickCategory('best');
+    }).catch(UI.err);
+  }
+
+  /* ------------------------------------------------------ order panel */
 
   function toggleCart() {
     document.body.classList.toggle('is-cart-open');
@@ -234,125 +314,197 @@
     });
   }
 
-  function renderCart() {
-    var host = root.querySelector('#cart-body');
-    var footHost = root.querySelector('#cart-foot');
-    if (!host) return;
-    var t = totals();
-    var s = Store.settings();
-
-    host.innerHTML = '';
-    if (!cart.length) {
-      host.appendChild(UI.empty('🧾', 'No items yet', 'Tap a price to start the order.'));
-    } else {
-      cart.forEach(function (l) {
-        host.appendChild(U.el('div', { class: 'cart-line', dataset: { line: l.key } }, [
-          U.el('div', { class: 'cart-line__main' }, [
-            U.el('div', { class: 'cart-line__name' }, [
-              U.el('span', { text: l.name }),
-              l.variant && l.variant !== 'Plate'
-                ? U.el('span', { class: 'cart-line__variant', text: l.variant }) : null
-            ]),
-            U.el('div', { class: 'cart-line__rate', text: '₹' + U.moneyShort(l.price) + ' each' }),
-            l.note ? U.el('div', { class: 'cart-line__note', text: '↳ ' + l.note }) : null
-          ]),
-          U.el('div', { class: 'qty-box' }, [
-            U.el('button', { type: 'button', class: 'qty-btn', text: '−', 'aria-label': 'Decrease',
-              onclick: function () { setQty(l.key, l.qty - 1); } }),
-            U.el('input', { class: 'qty-input', type: 'text', inputmode: 'numeric', value: l.qty,
-              'aria-label': 'Quantity for ' + l.name,
-              onchange: function (e) { setQty(l.key, e.target.value); } }),
-            U.el('button', { type: 'button', class: 'qty-btn', text: '+', 'aria-label': 'Increase',
-              onclick: function () { setQty(l.key, l.qty + 1); } })
-          ]),
-          U.el('div', { class: 'cart-line__amt', text: '₹' + U.money(l.amount || l.price * l.qty) }),
-          U.el('div', { class: 'cart-line__tools' }, [
-            U.el('button', { type: 'button', class: 'link-btn', text: 'Note',
-              onclick: function () { editNote(l.key); } }),
-            U.el('button', { type: 'button', class: 'link-btn link-btn--danger', text: 'Remove',
-              onclick: function () { setQty(l.key, 0); } })
-          ])
-        ]));
-      });
-    }
-
-    footHost.innerHTML = '';
-    var rows = [['Sub Total (' + t.qty + ' qty)', '₹' + U.money(t.subtotal)]];
-    if (t.discount > 0) rows.push(['Discount' + (t.discountType === 'percent' ? ' ' + t.discountValue + '%' : ''), '− ₹' + U.money(t.discount)]);
-    if (t.serviceCharge > 0) rows.push(['Service Charge ' + t.serviceChargeRate + '%', '₹' + U.money(t.serviceCharge)]);
-    if (t.tax > 0) rows.push(['GST ' + t.gstRate + '%', '₹' + U.money(t.tax)]);
-    if (t.roundOff) rows.push(['Round Off', (t.roundOff > 0 ? '+ ' : '− ') + '₹' + U.money(Math.abs(t.roundOff))]);
-
-    rows.forEach(function (r) {
-      footHost.appendChild(U.el('div', { class: 'sum-row' }, [
-        U.el('span', { text: r[0] }), U.el('span', { text: r[1] })
-      ]));
-    });
-    footHost.appendChild(U.el('div', { class: 'sum-row sum-row--total' }, [
-      U.el('span', { text: 'Total Payable' }),
-      U.el('span', { text: s.currency + U.money(t.total) })
-    ]));
-
-    var badge = root.querySelector('#cart-count');
-    if (badge) badge.textContent = t.qty ? t.qty + ' qty' : 'empty';
-    var ref = root.querySelector('#cart-ref');
-    if (ref) {
-      ref.textContent = meta.billNo ? 'Editing ' + meta.billNo : 'New order';
-      ref.className = 'cart__ref' + (meta.billNo ? ' is-editing' : '');
-    }
-    var settleBtn = root.querySelector('#btn-settle');
-    if (settleBtn) settleBtn.disabled = !cart.length;
-    var hold = root.querySelector('#btn-hold');
-    if (hold) hold.disabled = !cart.length;
-
-    var barCount = root.querySelector('#bar-count');
-    var barTotal = root.querySelector('#bar-total');
-    var barSettle = root.querySelector('#bar-settle');
-    if (barCount) barCount.textContent = t.qty ? t.qty + (t.qty === 1 ? ' item' : ' items') : 'No items yet';
-    if (barTotal) barTotal.textContent = s.currency + U.money(t.total);
-    if (barSettle) barSettle.disabled = !cart.length;
+  function lineFor(key) {
+    return cart.filter(function (l) { return l.key === key; })[0];
   }
 
-  function editNote(key) {
-    var line = cart.filter(function (l) { return l.key === key; })[0];
-    if (!line) return;
-    var form = UI.form([
-      { name: 'note', label: 'Kitchen note', type: 'text', value: line.note,
-        placeholder: 'e.g. kam mirchi, extra butter', autofocus: true }
-    ]);
-    UI.modal({
-      title: line.name, size: 'sm', body: form.node,
-      actions: [
-        { label: 'Cancel', value: false },
-        { label: 'Save note', value: true, primary: true }
-      ]
-    }).then(function (ok) {
-      if (!ok) return;
-      line.note = form.values().note;
-      saveDraft();
-      renderCart();
+  function lineAmount(l) { return U.round2(l.price * l.qty); }
+
+  function renderOrder() {
+    renderCart();
+    renderHeaderMeta();
+  }
+
+  function renderCart() {
+    if (!root.querySelector('#cart-body')) return;
+    renderLines();
+    renderEditor();
+    renderTotals();
+  }
+
+  function renderLines() {
+    var host = root.querySelector('#cart-body');
+    var scroll = host.scrollTop;
+    host.innerHTML = '';
+
+    if (!cart.length) {
+      host.appendChild(UI.empty('', 'No items yet', 'Tap an item to start the order.'));
+    }
+    cart.forEach(function (l) {
+      var on = l.key === selected;
+      host.appendChild(U.el('div', { class: 'line' + (on ? ' is-selected' : ''), dataset: { line: l.key } }, [
+        U.el('button', {
+          type: 'button', class: 'line__pick', 'aria-pressed': on ? 'true' : 'false',
+          onclick: function () { selected = l.key; renderCart(); }
+        }, [
+          U.el('span', { class: 'line__name' }, [
+            U.el('span', { text: l.name + (l.variant && l.variant !== 'Plate' ? ' (' + l.variant + ')' : '') }),
+            U.el('small', { class: 'line__note', text: l.note || '', hidden: !l.note })
+          ]),
+          U.el('span', { class: 'line__num line__num--qty', text: String(l.qty) }),
+          U.el('span', { class: 'line__num', text: U.money(l.price) }),
+          U.el('span', { class: 'line__num', text: U.money(lineAmount(l)) })
+        ]),
+        U.el('button', {
+          type: 'button', class: 'line__del', 'aria-label': 'Remove ' + l.name,
+          onclick: function () { setQty(l.key, 0); }
+        }, [icon('trash')])
+      ]));
     });
+    host.scrollTop = scroll;
+    renderTileCounts();
+  }
+
+  /*  Editor for the selected line. Typing updates the row and the totals in
+   *  place, never the editor itself, so the cursor and the next tap survive.
+   */
+  function renderEditor() {
+    var host = root.querySelector('#cart-editor');
+    var l = lineFor(selected);
+    host.innerHTML = '';
+    host.hidden = !l;
+    if (!l) return;
+
+    var amount = U.el('output', { class: 'editor__box', text: U.money(lineAmount(l)) });
+
+    host.appendChild(U.el('div', { class: 'editor__row' }, [
+      U.el('button', { type: 'button', class: 'round-btn', 'aria-label': 'One less',
+        onclick: function () { setQty(l.key, l.qty - 1); } }, [icon('minus')]),
+      U.el('label', { class: 'editor__field' }, [
+        U.el('span', { text: 'Qty' }),
+        U.el('input', {
+          class: 'editor__box', type: 'text', inputmode: 'numeric', value: l.qty, autocomplete: 'off',
+          onfocus: function (e) { e.target.select(); },
+          oninput: function (e) {
+            var n = Math.round(U.num(e.target.value));
+            if (n < 1) return;
+            l.qty = Math.min(n, 999);
+            amount.textContent = U.money(lineAmount(l));
+            saveDraft();
+            renderLines();
+            renderTotals();
+          },
+          onblur: function (e) { e.target.value = l.qty; }
+        })
+      ]),
+      U.el('button', { type: 'button', class: 'round-btn', 'aria-label': 'One more',
+        onclick: function () { setQty(l.key, l.qty + 1); } }, [icon('plus')]),
+      U.el('div', { class: 'editor__field' }, [
+        U.el('span', { text: 'Rate' }), U.el('output', { class: 'editor__box', text: U.money(l.price) })
+      ]),
+      U.el('div', { class: 'editor__field' }, [U.el('span', { text: 'Amount' }), amount])
+    ]));
+
+    host.appendChild(U.el('input', {
+      class: 'editor__note', type: 'text', value: l.note || '', autocomplete: 'off',
+      'aria-label': 'Kitchen note for ' + l.name,
+      placeholder: 'Kitchen note, e.g. kam mirchi, extra butter',
+      oninput: function (e) {
+        l.note = e.target.value.trim();
+        saveDraft();
+        renderLines();
+      }
+    }));
+  }
+
+  function renderTotals() {
+    var t = totals();
+    var s = Store.settings();
+    var cur = s.currency;
+    var host = root.querySelector('#cart-foot');
+    host.innerHTML = '';
+
+    function cell(label, value, cls) {
+      host.appendChild(U.el('div', { class: 'sum' + (cls ? ' ' + cls : '') }, [
+        U.el('span', { text: label }), U.el('strong', { text: value })
+      ]));
+    }
+
+    cell('Sub total', cur + U.money(t.subtotal));
+    host.appendChild(U.el('button', { type: 'button', class: 'sum sum--btn', onclick: discountDialog }, [
+      U.el('span', { text: 'Discount' + (t.discount > 0 && t.discountType === 'percent' ? ' ' + t.discountValue + '%' : '') }),
+      U.el('strong', { text: (t.discount > 0 ? '− ' : '') + cur + U.money(t.discount) })
+    ]));
+    if (t.serviceCharge > 0) cell('Service ' + t.serviceChargeRate + '%', cur + U.money(t.serviceCharge));
+    cell(t.gstRate ? 'GST ' + t.gstRate + '%' : 'Tax', cur + U.money(t.tax));
+    if (t.roundOff) cell('Round off', (t.roundOff > 0 ? '+ ' : '− ') + cur + U.money(Math.abs(t.roundOff)));
+    cell('Total', cur + U.money(t.total), 'sum--total');
+
+    root.querySelector('#cart-count').textContent = t.qty;
+    root.querySelector('#cart-count').hidden = !t.qty;
+    root.querySelector('#charge-total').textContent = cur + U.money(t.total);
+    root.querySelector('#bar-count').textContent = t.qty ? t.qty + (t.qty === 1 ? ' item' : ' items') : 'No items yet';
+    root.querySelector('#bar-total').textContent = cur + U.money(t.total);
+
+    ['#btn-settle', '#bar-settle', '#btn-hold', '#btn-clear'].forEach(function (id) {
+      root.querySelector(id).disabled = !cart.length;
+    });
+    root.querySelector('#btn-void').disabled = !(meta.billId && meta.status === 'open');
   }
 
   /* ---------------------------------------------------- order options */
 
-  function orderOptions() {
-    var s = Store.settings();
-    var tables = [{ value: '', label: '—' }];
-    for (var i = 1; i <= U.num(s.tables, 12); i++) tables.push({ value: String(i), label: 'Table ' + i });
+  function setOrderType(type) {
+    meta.orderType = type;
+    if (type !== 'Dine-In') meta.tableNo = '';
+    saveDraft();
+    renderHeaderMeta();
+    if (type === 'Dine-In' && !meta.tableNo) tableDialog();
+  }
 
+  function tableDialog() {
+    Store.openBills().then(function (bills) {
+      var busy = {};
+      bills.forEach(function (b) {
+        if (b.tableNo && b.id !== meta.billId) busy[b.tableNo] = b.billNo;
+      });
+
+      return UI.modal({
+        title: 'Choose a table', size: 'md',
+        body: function (close) {
+          var grid = U.el('div', { class: 'table-grid' });
+          for (var i = 1; i <= U.num(Store.settings().tables, 12); i++) {
+            var no = String(i);
+            grid.appendChild(U.el('button', {
+              type: 'button',
+              class: 'table-btn' + (busy[no] ? ' is-busy' : '') + (String(meta.tableNo) === no ? ' is-active' : ''),
+              onclick: close.bind(null, no)
+            }, [
+              U.el('strong', { text: no }),
+              U.el('small', { text: busy[no] ? 'Held ' + busy[no] : 'Free' })
+            ]));
+          }
+          return grid;
+        },
+        actions: [{ label: 'Cancel', value: null }, { label: 'No table', value: 'none' }]
+      });
+    }).then(function (choice) {
+      if (choice === null) return;
+      meta.tableNo = choice === 'none' ? '' : choice;
+      if (meta.tableNo) meta.orderType = 'Dine-In';
+      saveDraft();
+      renderHeaderMeta();
+    }).catch(UI.err);
+  }
+
+  function customerDialog() {
     var form = UI.form([
-      { name: 'orderType', label: 'Order type', type: 'select', width: 'half', value: meta.orderType,
-        options: ['Dine-In', 'Takeaway', 'Delivery', 'Parcel'].map(function (x) { return { value: x, label: x }; }) },
-      { name: 'tableNo', label: 'Table', type: 'select', width: 'half', value: meta.tableNo, options: tables },
-      { name: 'customerName', label: 'Customer name', type: 'text', width: 'half', value: meta.customerName },
-      { name: 'customerPhone', label: 'Phone', type: 'tel', width: 'half', value: meta.customerPhone },
-      { name: 'note', label: 'Order note', type: 'textarea', rows: 2, value: meta.note }
+      { name: 'customerName', label: 'Customer name', type: 'text', width: 'half', value: meta.customerName, autofocus: true },
+      { name: 'customerPhone', label: 'Phone', type: 'tel', width: 'half', value: meta.customerPhone }
     ]);
-
     return UI.modal({
-      title: 'Order details', body: form.node,
-      actions: [{ label: 'Cancel', value: false }, { label: 'Apply', value: true, primary: true }]
+      title: 'Customer', body: form.node,
+      actions: [{ label: 'Cancel', value: false }, { label: 'Save customer', value: true, primary: true }]
     }).then(function (ok) {
       if (!ok) return;
       Object.assign(meta, form.values());
@@ -386,15 +538,27 @@
       renderCart();
     });
   }
-
+  // Everything on screen that comes from the order's details, not its items.
   function renderHeaderMeta() {
-    var host = root.querySelector('#order-meta');
-    if (!host) return;
-    host.innerHTML = '';
-    var bits = [meta.orderType];
-    if (meta.tableNo) bits.push('Table ' + meta.tableNo);
-    if (meta.customerName) bits.push(meta.customerName);
-    host.appendChild(U.el('span', { text: bits.join(' • ') }));
+    if (!root.querySelector('#order-types')) return;
+
+    U.qsa('#order-types .otype', root).forEach(function (b) {
+      var on = b.dataset.type === meta.orderType;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+
+    root.querySelector('#order-no').textContent = meta.billNo || 'New';
+
+    var dineIn = meta.orderType === 'Dine-In';
+    root.querySelector('#order-table').textContent = dineIn
+      ? (meta.tableNo ? 'Table ' + meta.tableNo : 'Choose table')
+      : meta.orderType;
+
+    root.querySelector('#order-customer').textContent =
+      [meta.customerName, meta.customerPhone].filter(Boolean).join(' - ') || 'Walk-in customer';
+
+    root.querySelector('#order-note').value = meta.note || '';
   }
 
   /* ------------------------------------------------------- settlement */
@@ -606,11 +770,38 @@
         discountType: bill.discountType, discountValue: bill.discountValue,
         paymentMode: bill.paymentMode, note: bill.note
       });
+      selected = null;
       saveDraft();
-      renderCart();
-      renderHeaderMeta();
+      renderOrder();
       UI.toast('Opened ' + bill.billNo);
     });
+  }
+
+  // Cancels the held order on screen. Like a cancelled bill, it stays on record.
+  function voidOrder() {
+    if (!meta.billId || meta.status !== 'open') return;
+    var id = meta.billId, no = meta.billNo;
+    UI.confirm('Void order ' + no + '?',
+      'The held order is cancelled. It stays in Bills but never counts as a sale.', 'Void order', true)
+      .then(function (yes) {
+        if (!yes) return;
+        return Store.getBill(id).then(function (bill) {
+          bill.status = 'cancelled';
+          return Store.saveBill(bill);
+        }).then(function () {
+          UI.ok('Order ' + no + ' voided.');
+          resetOrder();
+          refreshHeld();
+        });
+      }).catch(UI.err);
+  }
+
+  function clearOrder() {
+    if (!cart.length) return;
+    UI.confirm('Clear order?', meta.status === 'open'
+      ? 'This empties the screen. ' + meta.billNo + ' stays held as it was last saved.'
+      : 'All items on this order will be removed.', 'Clear order', true)
+      .then(function (yes) { if (yes) { resetOrder(); UI.toast('Order cleared'); } });
   }
 
   /* ------------------------------------------------------------ mount */
@@ -623,92 +814,114 @@
     if (e.key === 'F6') { e.preventDefault(); hold(); }
   }
 
+  function footBtn(id, label, onclick, title) {
+    return U.el('button', { id: id, type: 'button', class: 'foot__btn', text: label, onclick: onclick, title: title || null });
+  }
+
   function render(container) {
     root = container;
+    selected = null;
+    search = '';
     loadDraft();
+    var s = Store.settings();
 
     container.innerHTML = '';
     container.appendChild(U.el('div', { class: 'pos' }, [
-      // ---- menu side ----
-      U.el('div', { class: 'pos__menu card' }, [
-        U.el('div', { class: 'pos__search' }, [
-          U.el('span', { class: 'pos__search-icon', text: '🔍' }),
-          U.el('input', {
-            id: 'menu-search', class: 'input input--search', type: 'search',
-            placeholder: 'Search any item…  (F2)', autocomplete: 'off',
-            oninput: U.debounce(function (e) {
-              search = e.target.value.trim();
-              renderTabs();
-              renderMenu();
-            }, 120)
-          })
+      // ---- categories ----
+      U.el('div', { class: 'pos__rail' }, [
+        U.el('div', { class: 'rail__brand', text: s.name }),
+        U.el('div', { class: 'rail__title', text: 'Category' }),
+        U.el('div', { id: 'cat-tabs', class: 'rail__list' })
+      ]),
+
+      // ---- items ----
+      U.el('div', { class: 'pos__menu' }, [
+        U.el('div', { id: 'order-types', class: 'otypes' }, ORDER_TYPES.map(function (t) {
+          return U.el('button', {
+            type: 'button', class: 'otype', dataset: { type: t.id },
+            onclick: function () { setOrderType(t.id); }
+          }, [icon(t.icon), U.el('span', { text: t.label })]);
+        })),
+        U.el('div', { class: 'pos__find' }, [
+          U.el('button', { type: 'button', class: 'customer', title: 'Customer details', onclick: customerDialog }, [
+            icon('plus'), U.el('span', { id: 'order-customer', class: 'customer__name' })
+          ]),
+          U.el('label', { class: 'finder' }, [
+            icon('search'),
+            U.el('input', {
+              id: 'menu-search', class: 'finder__input', type: 'search', 'aria-label': 'Search items',
+              placeholder: 'Search items (F2)', autocomplete: 'off',
+              oninput: U.debounce(function (e) {
+                search = e.target.value.trim();
+                renderTabs();
+                renderMenu();
+              }, 120)
+            })
+          ])
         ]),
-        U.el('div', { id: 'cat-tabs', class: 'tabs' }),
         U.el('div', { id: 'held-strip', class: 'held', hidden: true }),
         U.el('div', { id: 'menu-body', class: 'pos__menu-body' })
       ]),
 
-      // ---- order side ----
-      // On a tablet the order panel drops below the menu, so a fixed bar keeps
-      // the running total and the settle button in reach at all times.
-      U.el('div', { class: 'pos__bar' }, [
-        U.el('button', {
-          type: 'button', class: 'pos__bar-open', onclick: toggleCart
-        }, [
-          U.el('span', { id: 'bar-count', class: 'pos__bar-count', text: '0 items' }),
-          U.el('span', { id: 'bar-total', class: 'pos__bar-total', text: '₹0.00' })
-        ]),
-        U.el('button', {
-          id: 'bar-settle', type: 'button', class: 'btn btn--primary btn--lg', onclick: settle
-        }, [U.el('span', { text: 'Settle' })])
+      // ---- order actions ----
+      U.el('div', { class: 'pos__foot' }, [
+        footBtn('btn-void', 'Void', voidOrder, 'Cancel the held order on screen'),
+        footBtn('btn-clear', 'Clear', clearOrder),
+        footBtn('btn-history', 'History', function () { App.Router.go('bills'); }),
+        footBtn('btn-best', 'Most Sell', showBestSellers, 'Best sellers of the last ' + BEST_DAYS + ' days'),
+        footBtn('btn-hold', 'Hold', hold, 'Hold this order (F6)')
       ]),
 
-      U.el('aside', { class: 'pos__cart card' }, [
-        U.el('header', { class: 'cart__head' }, [
-          U.el('div', {}, [
-            U.el('h2', { class: 'cart__title' }, [
-              U.el('span', { text: 'Current Order' }),
-              U.el('span', { id: 'cart-count', class: 'cart__count', text: 'empty' })
-            ]),
-            U.el('div', { id: 'order-meta', class: 'cart__meta' })
-          ]),
-          U.el('div', { class: 'cart__head-right' }, [
-            U.el('div', { id: 'cart-ref', class: 'cart__ref', text: 'New order' }),
-            U.el('button', {
-              type: 'button', class: 'icon-btn cart__close', 'aria-label': 'Close order panel',
-              html: '&times;', onclick: closeCart
-            })
-          ])
+      // On a small screen the order panel is a sheet, so a bar keeps the running
+      // total and the charge button in reach at all times.
+      U.el('div', { class: 'pos__bar' }, [
+        U.el('button', { type: 'button', class: 'pos__bar-open', onclick: toggleCart }, [
+          U.el('span', { id: 'bar-count', class: 'pos__bar-count' }),
+          U.el('span', { id: 'bar-total', class: 'pos__bar-total' })
         ]),
-        U.el('div', { class: 'cart__tools' }, [
-          UI.button('Details', orderOptions, 'btn--chip', '🧍'),
-          UI.button('Discount', discountDialog, 'btn--chip', '％'),
-          UI.button('Clear', function () {
-            if (!cart.length) return;
-            UI.confirm('Clear order?', 'All items on this order will be removed.', 'Clear', true)
-              .then(function (yes) { if (yes) { resetOrder(); UI.toast('Order cleared'); } });
-          }, 'btn--chip', '🗑')
+        U.el('button', { id: 'bar-settle', type: 'button', class: 'pos__bar-charge', text: 'Charge', onclick: settle })
+      ]),
+
+      // ---- the order ----
+      U.el('aside', { class: 'pos__cart', 'aria-label': 'Current order' }, [
+        U.el('header', { class: 'order-head' }, [
+          U.el('span', {}, ['Order No: ', U.el('b', { id: 'order-no' })]),
+          U.el('button', { id: 'order-table', type: 'button', class: 'order-head__table', onclick: tableDialog }),
+          U.el('button', {
+            type: 'button', class: 'order-head__close', 'aria-label': 'Close order panel',
+            html: '&times;', onclick: closeCart
+          })
         ]),
-        U.el('div', { id: 'cart-body', class: 'cart__body' }),
-        U.el('div', { id: 'cart-foot', class: 'cart__sum' }),
-        U.el('div', { class: 'cart__actions' }, [
-          U.el('button', { id: 'btn-hold', type: 'button', class: 'btn btn--ghost btn--lg',
-            onclick: hold }, [U.el('span', { text: 'Hold (F6)' })]),
-          U.el('button', { id: 'btn-settle', type: 'button', class: 'btn btn--primary btn--lg',
-            onclick: settle }, [U.el('span', { text: 'Settle & Print (F4)' })])
+        U.el('div', { class: 'line-head' }, [
+          U.el('span', { text: 'Product' }),
+          U.el('span', { class: 'line-head__qty' }, ['Qty', U.el('b', { id: 'cart-count', hidden: true })]),
+          U.el('span', { text: 'Each' }),
+          U.el('span', { text: 'Total' })
+        ]),
+        U.el('div', { id: 'cart-body', class: 'lines' }),
+        U.el('div', { id: 'cart-editor', class: 'editor', hidden: true }),
+        U.el('div', { class: 'order-sum' }, [
+          U.el('input', {
+            id: 'order-note', class: 'order-note', type: 'text', autocomplete: 'off',
+            placeholder: 'Type here to add a note for the whole order', 'aria-label': 'Order note',
+            oninput: function (e) { meta.note = e.target.value.trim(); saveDraft(); }
+          }),
+          U.el('div', { id: 'cart-foot', class: 'sums' })
+        ]),
+        U.el('button', { id: 'btn-settle', type: 'button', class: 'charge', title: 'Charge and print (F4)', onclick: settle }, [
+          U.el('span', { text: 'Charge' }), U.el('strong', { id: 'charge-total' })
         ])
       ])
     ]));
 
-    // One delegated listener covers every price button in the menu.
-    U.on(container.querySelector('#menu-body'), 'click', '.price-btn', function (e, btn) {
+    // One delegated listener covers every tile in the menu.
+    U.on(container.querySelector('#menu-body'), 'click', '.js-add', function (e, btn) {
       addToCart(btn.dataset.item, btn.dataset.variant);
     });
 
     renderTabs();
     renderMenu();
-    renderCart();
-    renderHeaderMeta();
+    renderOrder();
     refreshHeld();
 
     document.addEventListener('keydown', onKey);
@@ -719,5 +932,5 @@
   }
 
   App.Views = App.Views || {};
-  App.Views.pos = { title: 'Billing', render: render };
+  App.Views.pos = { title: 'Order Screen', render: render };
 })(window.App = window.App || {});

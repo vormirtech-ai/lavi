@@ -38,6 +38,7 @@
       if (typeof teardown === 'function') { try { teardown(); } catch (e) {} }
       teardown = null;
       current = id;
+      document.body.dataset.view = id;   // the order screen has its own full-width layout
 
       U.qsa('.nav__item').forEach(function (a) {
         a.classList.toggle('is-active', a.dataset.view === id);
@@ -59,6 +60,11 @@
 
   function closeSidebar() {
     document.body.classList.remove('is-nav-open');
+  }
+
+  // The dimmed backdrop serves both the menu drawer and the order sheet.
+  function closePanels() {
+    document.body.classList.remove('is-nav-open', 'is-cart-open');
   }
 
   function refreshTodayStat() {
@@ -106,7 +112,7 @@
     var nav = U.el('nav', { class: 'nav', 'aria-label': 'Main' },
       NAV.map(function (n, i) {
         return U.el('a', {
-          class: 'nav__item', href: '#/' + n.id, dataset: { view: n.id }, title: n.hint + '  (Alt+' + (i + 1) + ')'
+          class: 'nav__item', href: '#/' + n.id, dataset: { view: n.id }, onclick: closeSidebar, title: n.hint + '  (Alt+' + (i + 1) + ')'
         }, [
           U.el('span', { class: 'nav__icon', text: n.icon }),
           U.el('span', { class: 'nav__label', text: n.label })
@@ -136,6 +142,11 @@
       }, [U.el('span', { text: '☰' })]),
       U.el('h1', { id: 'view-title', class: 'topbar__title', text: 'Billing' }),
       U.el('div', { class: 'topbar__right' }, [
+        U.el('nav', { class: 'toplinks', 'aria-label': 'Shortcuts' }, [
+          U.el('a', { class: 'toplink', href: '#/reports', text: 'Back Office' }),
+          U.el('a', { class: 'toplink', href: '#/attendance', text: 'Attendance' }),
+          U.el('a', { class: 'toplink', href: '#/dues', text: 'Udhaar' })
+        ]),
         U.el('div', { id: 'today-sales', class: 'topstat' }),
         U.el('div', { class: 'clock', id: 'clock' })
       ])
@@ -146,7 +157,7 @@
       header,
       U.el('main', { id: 'view', class: 'view' })
     ]));
-    app.appendChild(U.el('div', { class: 'nav-scrim', onclick: closeSidebar }));
+    app.appendChild(U.el('div', { class: 'nav-scrim', onclick: closePanels }));
 
     var clock = document.getElementById('clock');
     function tick() {

@@ -3,7 +3,7 @@
  *  the whole system opens with no network at all. Bump CACHE when files change:
  *  the old cache is then dropped on activate.
  */
-var CACHE = 'lavi-pos-v2';
+var CACHE = 'lavi-pos-v3';
 
 var ASSETS = [
   './',

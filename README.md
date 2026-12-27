@@ -26,12 +26,25 @@ on.
 The complete menu from the restaurant's card is already loaded — 72 items
 across 10 categories, at the printed prices.
 
-### Billing screen
+### Billing — the order screen
 
-* Tap a **price** to add that item (Half / Full / Plate / Tari / Masala) to the order.
-* `F2` search · `F4` settle & print · `F6` hold · `Alt + 1…8` jump between screens.
-* **Hold** parks a running table under a token number; tap the token to bring it back.
-* Discounts can be a flat rupee amount or a percentage.
+A full-width touch screen: categories on the left, item tiles in the middle, the
+running order on the right.
+
+* Tap a **tile** to add the item. Items sold in two sizes carry a button for each
+  (Half / Full, Tari / Masala). A green dot marks veg, a red dot non-veg; it is
+  worked out from the category and the item's name.
+* **Dine-In / Take Away / Delivery / Parcel** sit on top. Dine-In asks for the table,
+  and tables with a held order are marked.
+* Tap a line in the order to change its **quantity** or add a **kitchen note**; the
+  bin removes it. Tap **Discount** for a flat rupee amount or a percentage.
+* **Charge** takes the payment and prints the bill.
+* Along the bottom: **Void** cancels the held order on screen, **Clear** empties the
+  screen, **History** opens past bills, **Most Sell** shows the best sellers of the
+  last 30 days, **Hold** parks the order under a token number. Tap the token to
+  bring it back.
+* The **☰** button opens every other screen.
+* `F2` search · `F4` charge & print · `F6` hold · `Alt + 1…8` jump between screens.
 * An unfinished order survives an accidental refresh or power cut.
 * Bills print as an **80 mm thermal receipt** or an **A4 invoice**.
 

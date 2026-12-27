@@ -37,6 +37,7 @@
 
   /*  UI.modal({ title, body, size, actions:[{label, kind, value, primary}] })
    *  Resolves with the chosen action's `value`, or null when dismissed.
+   *  `body` may be a function: it is given close(value), for one-tap pickers.
    *  `onSubmit` (if given) may return false to keep the dialog open.
    */
   UI.modal = function (opts) {
@@ -81,6 +82,7 @@
 
       var body = U.el('div', { class: 'modal__body' });
       if (typeof opts.body === 'string') body.innerHTML = opts.body;
+      else if (typeof opts.body === 'function') body.appendChild(opts.body(close));
       else if (opts.body) body.appendChild(opts.body);
 
       var footer = U.el('div', { class: 'modal__foot' });
