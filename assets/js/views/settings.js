@@ -220,7 +220,7 @@
     container.appendChild(U.el('section', { class: 'card panel' }, [
       U.el('div', { class: 'panel__head' }, [U.el('div', {}, [U.el('h3', { text: 'Keyboard shortcuts' })])]),
       U.el('div', { class: 'shortcuts' }, [
-        ['F2', 'Search the menu'], ['F4', 'Settle & print the current bill'], ['F6', 'Hold the current order'],
+        ['F2', 'Search the menu'], ['F4', 'Charge & print the current bill'], ['F6', 'Hold the current order'],
         ['Alt + 1…8', 'Jump between screens'], ['Esc', 'Close a dialog'], ['Enter', 'Confirm a dialog']
       ].map(function (k) {
         return U.el('div', { class: 'shortcut' }, [
